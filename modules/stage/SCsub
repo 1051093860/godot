@@ -1,0 +1,32 @@
+from misc.utility.scons_hints import *
+
+Import("env")
+Import("env_modules")
+
+env_stage = env_modules.Clone()
+
+env_stage.Prepend(CPPPATH=["#modules/stage_core/include"])
+
+# stage_core is built separately (CMake + JUCE), see tools/build/build_stage_core.bat.
+stage_core_lib = env.File("#build/stage_core/stage_core.lib")
+if not stage_core_lib.exists():
+    print_error(
+        "modules/stage: build/stage_core/stage_core.lib not found.\n"
+        "Run tools/build/build_stage_core.bat before compiling Godot."
+    )
+    Exit(255)
+
+# Insert before the first plain-string system library (same trick as modules/freetype),
+# so the static library resolves symbols after the engine's own objects.
+inserted = False
+for idx, linklib in enumerate(env["LIBS"]):
+    if isinstance(linklib, (str, bytes)):
+        env["LIBS"].insert(idx, stage_core_lib)
+        inserted = True
+        break
+if not inserted:
+    env.Append(LIBS=[stage_core_lib])
+
+module_obj = []
+env_stage.add_source_files(module_obj, "*.cpp")
+env.modules_sources += module_obj

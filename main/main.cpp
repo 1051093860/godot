@@ -2340,7 +2340,11 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 		OS::get_singleton()->add_logger(memnew(RotatedFileLogger(base_path, max_files)));
 	}
 
-	if (main_args.is_empty() && String(GLOBAL_GET("application/run/main_scene")) == "") {
+	// Stage fork: a project may boot purely from a custom MainLoop selected via
+	// application/run/main_loop_type (code-only UI, no scene files). In that case
+	// a main scene is optional. (No local variables here: this scope is crossed by goto.)
+	if (main_args.is_empty() && String(GLOBAL_GET("application/run/main_scene")) == "" &&
+			(String(GLOBAL_GET("application/run/main_loop_type")) == "" || String(GLOBAL_GET("application/run/main_loop_type")) == "SceneTree")) {
 #ifdef TOOLS_ENABLED
 		if (!editor && !project_manager) {
 #endif

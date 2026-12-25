@@ -1,6 +1,6 @@
 # 舞台系统架构记录
 
-> 状态：方向已定，尚未编码。本文档随决策更新。
+> 状态：M0 已完成（引擎可编译、可运行，音频核心与纯代码 UI 已打通）。本文档随决策更新。
 
 ## 1. 定位
 
@@ -43,7 +43,8 @@ stage.exe（定制 Godot 4.8）
      └─ 驱动定位器 → 原生驱动 / 模拟设备；未来接 OS 虚拟总线
 app/project.godot       极简手写工程设置（窗口、渲染器、主循环类型）
 assets/                 原始字体、图标（运行时直接加载，不走导入管线）
-build/                  裁剪配置：custom.py、xxx.gdbuild、构建脚本
+tools/build/            裁剪配置（dev.py）、stage_core 与引擎的构建脚本
+build/                  构建输出（已 gitignore）
 ```
 
 要点：
@@ -89,9 +90,9 @@ build/                  裁剪配置：custom.py、xxx.gdbuild、构建脚本
 
 ## 5. 里程碑
 
-- **M0**：Godot 4.8 fork 与裁剪配置可编译（只编模板目标）；自定义启动入口；
+- **M0（已完成）**：Godot 4.8 fork 与裁剪配置可编译（只编模板目标）；自定义启动入口；
   `stage_core` 最小引擎（设备 I/O、transport、遥测）；纯 C++ 构造出主窗口、
-  片段网格与播放头。
+  片段网格与播放头。构建与运行见 `docs/build.md`。
 - **M1**：片段/场景启动、速度与小节、混音器、VST3/CLAP 宿主与插件编辑器窗口、
   MIDI 输入、工程保存/恢复。
 - **M2**：`stage_io` + 设备适配器接口 + 模拟设备后端 + 带目标时间的设备命令；
@@ -105,3 +106,9 @@ build/                  裁剪配置：custom.py、xxx.gdbuild、构建脚本
 - 修订 2：总线是驱动虚拟化而非消息协议，OSC 降级为可选；总线开发暂缓，只记录。
 - 修订 3：纯代码开发，不使用 Godot 编辑器；不编 editor 目标，界面与入口均由 C++ 构造，
   资源运行时直接加载，`.gdbuild` 手写维护。
+- 修订 4（M0 落地）：入口为 `modules/stage` 注册的 `StageTree : SceneTree`，
+  由 `application/run/main_loop_type` 选中；`main/main.cpp` 打了一个小补丁，
+  允许“自定义主循环 + 无主场景”的工程直接启动。`stage_core` 用 CMake + Ninja
+  单独构建为静态库（`/MT`，与 Godot 的 `use_static_cpp` 默认值一致），
+  由 `modules/stage/SCsub` 链接进引擎。M0 白名单模块为
+  `stage`、`text_server_adv`、`freetype`、`msdfgen`、`svg`。

@@ -396,3 +396,10 @@ $RECYCLE.BIN/
 *.msp
 *.lnk
 *.generated.props
+
+###########################
+### Stage project outputs ###
+###########################
+
+/build/
+
