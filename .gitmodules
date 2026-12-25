@@ -2,3 +2,7 @@
 	path = thirdparty/juce
 	url = https://github.com/juce-framework/JUCE.git
 	shallow = true
+[submodule "thirdparty/clap"]
+	path = thirdparty/clap
+	url = https://github.com/free-audio/clap.git
+	shallow = true

@@ -2,6 +2,11 @@
 rem Builds stage_core (JUCE-based audio core) with MSVC + Ninja.
 rem Uses the static CRT (/MT) to match Godot's Windows template builds.
 setlocal
+rem Use UTF-8 for the console code page while building: with a non-ASCII project
+rem path (e.g. Chinese folder names), cl.exe otherwise emits /showIncludes paths
+rem in the OEM code page, ninja stores them in .ninja_deps, cannot resolve them
+rem afterwards and rebuilds every object on every run.
+chcp 65001 >nul
 set ROOT=%~dp0..\..
 
 set VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe
@@ -20,14 +25,22 @@ rem silently fall back to a Debug build. Wipe the build dir in that case.
 set "CL_PATH="
 for /f "delims=" %%i in ('where cl 2^>nul') do if not defined CL_PATH set "CL_PATH=%%i"
 set "CL_PATH=%CL_PATH:\=/%"
-if exist "%ROOT%\build\stage_core\CMakeCache.txt" (
-    findstr /i /c:"CMAKE_CXX_COMPILER:STRING=%CL_PATH%" "%ROOT%\build\stage_core\CMakeCache.txt" >nul
-    if errorlevel 1 (
-        echo Compiler changed, cleaning build\stage_core ...
-        rmdir /s /q "%ROOT%\build\stage_core"
-    )
-)
+rem Notes on the check below:
+rem  - findstr fails to open paths with non-ASCII characters under some code
+rem    pages, so compare from inside the build directory using the relative
+rem    file name CMakeCache.txt.
+rem  - %CL_PATH% contains "(x86)"; keep it on plain lines, outside any
+rem    parenthesised if-block, or cmd.exe closes the block at that ')'.
+if not exist "%ROOT%\build\stage_core\CMakeCache.txt" goto :stage_core_configure
+pushd "%ROOT%\build\stage_core"
+findstr /i /c:"CMAKE_CXX_COMPILER:STRING=%CL_PATH%" CMakeCache.txt >nul
+set "STAGE_CACHE_MATCH=%errorlevel%"
+popd
+if "%STAGE_CACHE_MATCH%"=="0" goto :stage_core_configure
+echo Compiler changed, cleaning build\stage_core ...
+rmdir /s /q "%ROOT%\build\stage_core"
 
+:stage_core_configure
 cmake -S "%ROOT%\modules\stage_core" -B "%ROOT%\build\stage_core" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl
 if errorlevel 1 exit /b 1
 

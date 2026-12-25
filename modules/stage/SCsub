@@ -27,6 +27,13 @@ for idx, linklib in enumerate(env["LIBS"]):
 if not inserted:
     env.Append(LIBS=[stage_core_lib])
 
+# System libraries required by JUCE's Windows backends (Win32NativeFileChooser
+# uses GetOpenFileNameW / GetSaveFileNameW from comdlg32).
+if env.msvc:
+    env.Append(LINKFLAGS=["comdlg32.lib"])
+else:
+    env.Append(LIBS=["comdlg32"])
+
 module_obj = []
 env_stage.add_source_files(module_obj, "*.cpp")
 env.modules_sources += module_obj
