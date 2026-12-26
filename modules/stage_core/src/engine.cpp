@@ -118,12 +118,17 @@ enum class CmdType : int {
 	StopAll = 2,
 	ResetTrackSound = 3,
 	Sync = 4,
+	UpdateClip = 5, // replace playing/pending clip snapshots with a new edit
+	PreviewNoteOn = 6,
+	PreviewNoteOff = 7,
 };
 
 struct Command {
 	CmdType type = CmdType::Sync;
 	int track = 0;
 	const void *ptr = nullptr;
+	int pitch = 0;
+	float velocity = 0.8f;
 };
 
 struct MidiNoteData {
@@ -363,6 +368,7 @@ struct Engine::Impl final : public juce::AudioIODeviceCallback {
 	std::unordered_map<int, std::shared_ptr<ClipData>> clips;
 	std::vector<std::shared_ptr<ClipData>> clip_keepalive;
 	int next_clip_id_ = 1;
+	std::atomic<uint64_t> clip_revision_{ 0 };
 
 	// ---- Plugins (main thread) ----
 	int next_plugin_id_ = 1;
@@ -463,6 +469,19 @@ struct Engine::Impl final : public juce::AudioIODeviceCallback {
 		c.track = track;
 		c.ptr = ptr;
 		commands.push(c);
+	}
+
+	void push_note_command(CmdType type, int track, int pitch, float velocity) {
+		Command c;
+		c.type = type;
+		c.track = track;
+		c.pitch = pitch;
+		c.velocity = velocity;
+		commands.push(c);
+	}
+
+	void bump_clip_revision() {
+		clip_revision_.fetch_add(1, std::memory_order_release);
 	}
 
 	bool sync_audio_thread() {
@@ -853,6 +872,48 @@ struct Engine::Impl final : public juce::AudioIODeviceCallback {
 					auto *ack = (std::atomic<bool> *)cmd.ptr;
 					if (ack) {
 						ack->store(true, std::memory_order_release);
+					}
+					break;
+				}
+				case CmdType::UpdateClip: {
+					const ClipData *updated = (const ClipData *)cmd.ptr;
+					if (updated) {
+						for (int t = 0; t < kMaxTracks; ++t) {
+							TrackPlay &tp = play[t];
+							bool playing_this = false;
+							if (tp.clip && tp.clip->id == updated->id) {
+								tp.clip = updated;
+								playing_this = true;
+							}
+							if (tp.pending && tp.pending->id == updated->id) {
+								tp.pending = updated;
+							}
+							if (playing_this) {
+								// Release notes from the old snapshot so removed notes
+								// cannot get stuck, then let schedule_clip_events rebuild
+								// the sounding state from the new snapshot at the current beat.
+								for (int p = 0; p < 128; ++p) {
+									if (tp.sounding[p]) {
+										tp.sounding[p] = false;
+										play_note_off(t, p, 0);
+									}
+								}
+								synth_all_off(t);
+								tp.event_cursor = b0;
+							}
+						}
+					}
+					break;
+				}
+				case CmdType::PreviewNoteOn: {
+					if (cmd.track >= 0 && cmd.track < kMaxTracks) {
+						play_note_on(cmd.track, cmd.pitch, cmd.velocity, 0);
+					}
+					break;
+				}
+				case CmdType::PreviewNoteOff: {
+					if (cmd.track >= 0 && cmd.track < kMaxTracks) {
+						play_note_off(cmd.track, cmd.pitch, 0);
 					}
 					break;
 				}
@@ -1291,6 +1352,7 @@ struct Engine::Impl final : public juce::AudioIODeviceCallback {
 			push_command(CmdType::StopTrack, c->track, nullptr);
 		}
 		clips.erase(it);
+		bump_clip_revision();
 	}
 
 	void unload_all_plugins_for_reset() {
@@ -1337,6 +1399,7 @@ struct Engine::Impl final : public juce::AudioIODeviceCallback {
 		}
 		master_peak_l.store(0.0f);
 		master_peak_r.store(0.0f);
+		bump_clip_revision();
 	}
 
 	int create_clip_internal(int track, int scene, ClipType type, const char *name, double length_beats) {
@@ -1357,6 +1420,7 @@ struct Engine::Impl final : public juce::AudioIODeviceCallback {
 		ClipData *raw = c.get();
 		clips[c->id] = c;
 		clip_keepalive.push_back(c);
+		bump_clip_revision();
 		return raw->id;
 	}
 
@@ -1509,6 +1573,7 @@ struct Engine::Impl final : public juce::AudioIODeviceCallback {
 		n.pitch = std::clamp(pitch, 0, 127);
 		n.velocity = std::clamp(velocity, 0.01f, 1.0f);
 		c->notes.push_back(n);
+		bump_clip_revision();
 	}
 
 	int create_audio_clip(int track, int scene, const char *name, const char *path) {
@@ -2268,6 +2333,61 @@ bool Engine::clip_info(int clip_id, ClipInfo *out) const {
 	return true;
 }
 
+uint64_t Engine::clip_revision() const {
+	return impl_ ? impl_->clip_revision_.load(std::memory_order_acquire) : 0;
+}
+
+int Engine::clip_notes(int clip_id, MidiNote *out_notes, int max_notes) const {
+	if (!impl_) {
+		return -1;
+	}
+	ClipData *c = impl_->find_clip(clip_id);
+	if (!c || c->type != ClipType::Midi) {
+		return -1;
+	}
+	const int total = (int)c->notes.size();
+	if (out_notes && max_notes > 0) {
+		const int n = std::min(total, max_notes);
+		for (int i = 0; i < n; ++i) {
+			out_notes[i].start_beats = c->notes[(size_t)i].start;
+			out_notes[i].length_beats = c->notes[(size_t)i].length;
+			out_notes[i].pitch = c->notes[(size_t)i].pitch;
+			out_notes[i].velocity = c->notes[(size_t)i].velocity;
+		}
+	}
+	return total;
+}
+
+bool Engine::replace_clip_notes(int clip_id, const MidiNote *notes, int count) {
+	if (!impl_ || count < 0 || (count > 0 && !notes)) {
+		return false;
+	}
+	Impl &im = *impl_;
+	auto it = im.clips.find(clip_id);
+	if (it == im.clips.end() || !it->second || it->second->type != ClipType::Midi) {
+		return false;
+	}
+	// Copy-on-write: the audio thread keeps using the previous immutable
+	// snapshot until it picks up the UpdateClip command; the old snapshot is
+	// retained in clip_keepalive so it can never be freed under the audio thread.
+	auto next = std::make_shared<ClipData>(*it->second);
+	next->notes.clear();
+	next->notes.reserve((size_t)count);
+	for (int i = 0; i < count; ++i) {
+		MidiNoteData n;
+		n.start = std::max(0.0, notes[i].start_beats);
+		n.length = std::clamp(notes[i].length_beats, 0.02, 64.0);
+		n.pitch = std::clamp(notes[i].pitch, 0, 127);
+		n.velocity = std::clamp(notes[i].velocity, 0.01f, 1.0f);
+		next->notes.push_back(n);
+	}
+	it->second = next;
+	im.clip_keepalive.push_back(next);
+	im.push_command(CmdType::UpdateClip, 0, next.get());
+	im.bump_clip_revision();
+	return true;
+}
+
 int Engine::track_count() const {
 	return impl_ ? impl_->track_count_ : 0;
 }
@@ -2685,6 +2805,20 @@ void Engine::send_virtual_midi(const uint8_t *data, int size) {
 	msg.size = (uint8_t)size;
 	std::memcpy(msg.data, data, (size_t)size);
 	slot->ring.push(msg);
+}
+
+void Engine::preview_note_on(int track, int pitch, float velocity) {
+	if (!impl_ || track < 0 || track >= kMaxTracks) {
+		return;
+	}
+	impl_->push_note_command(CmdType::PreviewNoteOn, track, std::clamp(pitch, 0, 127), std::clamp(velocity, 0.01f, 1.0f));
+}
+
+void Engine::preview_note_off(int track, int pitch) {
+	if (!impl_ || track < 0 || track >= kMaxTracks) {
+		return;
+	}
+	impl_->push_note_command(CmdType::PreviewNoteOff, track, std::clamp(pitch, 0, 127), 0.0f);
 }
 
 // ---- Project file ----

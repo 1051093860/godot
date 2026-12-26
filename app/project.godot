@@ -14,6 +14,7 @@ config/features=PackedStringArray("4.8")
 
 window/size/viewport_width=1440
 window/size/viewport_height=900
+window/subwindows/embed_subwindows=false
 
 [rendering]
 

@@ -1,6 +1,6 @@
 # 舞台系统架构记录
 
-> 状态：M1 已完成（片段/场景、速度与小节、混音器、VST3/CLAP 宿主与原生编辑器窗口、MIDI 输入、工程保存/恢复）。本文档随决策更新。
+> 状态：M1 / M1.1 已完成（片段/场景、速度与小节、混音器、VST3/CLAP 宿主与原生编辑器窗口、MIDI 输入、工程保存/恢复，以及多窗口的虚拟机架、钢琴卷帘、简谱/五线谱编辑器）。本文档随决策更新。
 
 ## 1. 定位
 
@@ -133,11 +133,61 @@ M1 的全部逻辑仍在 `modules/stage`（纯代码 UI）与 `modules/stage_cor
   - 插件：旧 id、格式、路径、uid、名称、`state`（`juce::Base64` 编码的插件状态）。
   - 读取时先清空当前工程与已加载插件，再按顺序加载插件、恢复状态、重建轨道/片段/场景，
     把旧的插件 id 映射为新 id；transport 回到开头并停止。路径字符串按 UTF-8 解码。
-- **界面**：仍为单个代码绘制的 `StageCanvas`（无 `.tscn` / `.tres`）：
-  顶栏（transport、速度、小节/拍/时间、LAUNCH 量化、SAVE/LOAD）、8×8 Session 网格
+- **界面**：仍为代码绘制的 `StageCanvas`（无 `.tscn` / `.tres`）：
+  顶栏（transport、速度、小节/拍/时间、LAUNCH 量化、WINDOWS 按钮、SAVE/LOAD）、8×8 Session 网格
   （场景启动列、轨道头、片段格、播放进度条）、右侧设备面板（乐器槽、内置合成器参数、
   4 个插入槽、插件浏览器入口、MIDI 输入列表）、底部混音条与状态栏、全屏插件浏览器浮层。
   命中区域每帧重算，鼠标/键盘事件直接分派。
+
+## 3.2 M1.1 实现（多窗口工具：虚拟机架 / 钢琴卷帘 / 简谱与五线谱）
+
+多窗口工具全部在 `modules/stage` 内，以代码构造 Godot `Window` 节点并挂到根窗口下；
+`app/project.godot` 关闭子窗口嵌入（`display/window/subwindows/embed_subwindows=false`），
+因此每个工具都是独立的原生 OS 窗口（各自拥有 HWND，可移动、缩放、最小化、多屏摆放）。
+
+- **窗口管理（`stage_windows.h/.cpp`）**：
+  - `StageToolWindow : Window`：重写 `NOTIFICATION_WM_CLOSE_REQUEST` 为 `hide()`，
+    关闭窗口只隐藏、不销毁内容；再点主窗口的按钮重新显示（原生窗口由 Godot 重建）。
+  - `StageWindows`：创建并持有 3 个工具窗口及其画布（`RackCanvas`、`PianoRollCanvas`、
+    `ScoreCanvas`，均为 `PRESET_FULL_RECT` 子节点），提供 `toggle_*()`、`is_open()`、
+    `close_all()`、`shutdown()`；`StageTree::finalize()` 在关闭引擎前调用 `shutdown()`。
+  - 工具窗口为非嵌入子窗口，标题为 `Stage - Virtual Rack` / `Stage - Piano Roll` /
+    `Stage - Score`；主窗口顶栏的 `RACK` / `PIANO ROLL` / `SCORE` 按钮在窗口打开时高亮。
+- **共享状态（`ui_state.h`）**：三个画布与主画布共享同一个 `StageUiState`
+  （`selected_track`、`selected_clip`、`score_mode`）。在主窗口点片段格会同时选中轨道与
+  片段（仅 MIDI 片段可编辑）；在机架侧栏切轨、在工具里用 `<` `>` 循环 MIDI 片段，
+  所有窗口立即跟随。
+- **编辑 API（`stage_core`）**：
+  - `clip_notes()` 读取音符快照；`replace_clip_notes()` 以写时复制方式替换片段音符列表
+    （克隆 `ClipData`，旧快照留在 `clip_keepalive`，避免音频线程正在读取的数据被释放），
+    并向音频线程发送 `UpdateClip` 命令：交换播放中/待启动片段的指针、释放正在发声的音符、
+    重置事件游标。
+  - 每次片段变化递增原子计数 `clip_revision()`；卷帘与乐谱每帧比对修订号，
+    另一窗口的编辑会立即同步到本窗口。
+  - `preview_note_on/off()` 通过命令环（`PreviewNoteOn/Off`）把试听音符直接送入轨道乐器
+    （插件或内置合成器），不受 ARM 状态限制。
+- **虚拟机架（`rack_canvas`）**：左侧 8 轨列表（含乐器/插件/FX 数量摘要）；右侧当前轨的
+  设备链：乐器单元（插件名 + 前 6 个参数滑块 + EDIT/BYP/X，或内置合成器波形按钮与
+  ADSR 滑块 + LOAD PLUGIN）和 4 个插入效果槽（参数、EDIT/BYP/X、+ LOAD FX）。
+  插件浏览器浮层按乐器/效果过滤可用 VST3/CLAP 插件，支持 SCAN、滚轮滚动、ESC/CLOSE 关闭。
+  参数滑块与 ADSR 拖动实时写回引擎（`set_plugin_param` / `set_track_synth`）；
+  EDIT 打开原生插件编辑器窗口。
+- **钢琴卷帘（`piano_roll_canvas`）**：左侧钢琴键 + 时间标尺 + 网格。音高窗口默认
+  C3–C6（37 行），切换片段时按片段音域自动选取覆盖全部音符的 3 个八度窗口（低音/高音片段
+  都能直接看到）。左键空格子添加贴合吸附的音符并拖动；拖音符移动、拖右边缘改时长、
+  右键删除；点击钢琴键试听；播放中显示实时播放头。
+- **乐谱（`score_canvas`）**：同一份音符数据的两种视图（`StageUiState::score_mode`）：
+  - 简谱：按级数 1–7 分行的网格，八度点标注上下八度，升号 `#`、减时线（1/8 以下）与
+    延长线（≥2 拍）按音符时长绘制；行范围按片段音域自动取整到整八度（2–4 个八度，
+    C2–C6），音域变化时只扩展不收缩。
+  - 五线谱：代码绘制的高音谱号、五条线、4/4 拍号、小节线/终止线、加线、符头、符干、
+    升号 `#` 与选中圈；拖音符头移动、右键删除；`#` 按钮决定点击新建时的变音。
+  - 两种视图共用工具栏（`#`、`JIANPU`/`STAFF`、`SNAP`、`<` `>`），编辑操作与钢琴卷帘
+    一致并互相实时同步。
+- **键盘（工具窗口内）**：`Space` 播放/暂停、`Up/Down` 移调、`Left/Right` 按吸附步进平移、
+  `Shift+Left/Right` 改时长、`Delete/Backspace` 删除选中音符、`Escape` 取消交互。
+- **调试截图**：所有画布（含主窗口）按 `F12` 把当前视口保存为 `build/shot_<name>.png`
+  （`stage_ui::save_viewport_shot`），不依赖窗口是否在前台。
 
 ## 4. 裁剪策略（只关编译开关，不删源码）
 
@@ -165,6 +215,9 @@ M1 的全部逻辑仍在 `modules/stage`（纯代码 UI）与 `modules/stage_cor
 - **M1（已完成）**：片段/场景启动（量化）、速度与小节、混音器、内置合成器、
   VST3 + CLAP 宿主与原生插件编辑器窗口、MIDI 输入（含键盘虚拟 MIDI）、
   工程 JSON 保存/恢复。实现见 §3.1，构建与操作见 `docs/build.md`。
+- **M1.1（已完成）**：多窗口工具——虚拟机架（设备链、参数、插件浏览器）、钢琴卷帘
+  （音符增删改、试听、播放头）、简谱与五线谱编辑器（两种视图共享同一片段数据、
+  窗口间实时同步），以及 `stage_core` 的片段音符读写/试听 API。实现见 §3.2。
 - **M2**：`stage_io` + 设备适配器接口 + 模拟设备后端 + 带目标时间的设备命令；
   第一个真实设备适配器；OSC 仅作为可选遥控/兼容入口。
 - **M3**：Arrangement、录音、Setlist；自研 OS 总线成熟后只新增驱动定位器实现。
@@ -189,3 +242,10 @@ M1 的全部逻辑仍在 `modules/stage`（纯代码 UI）与 `modules/stage_cor
   `stage_core` 额外链接 `comdlg32.lib`。新增内置 `Virtual MIDI (Keyboard)` 输入槽：
   电脑键盘经与硬件 MIDI 完全相同的无锁环路径驱动已 ARM 轨道，便于无 MIDI 设备时验证与使用。
   插件编辑器为独立原生窗口，owner 为 Godot 主窗口；插件卸载延迟释放（僵尸列表）。
+- 修订 6（M1.1 落地）：界面采用真正的多窗口：`embed_subwindows=false`，虚拟机架、
+  钢琴卷帘、简谱/五线谱各为独立原生 OS 窗口（`StageToolWindow`），共享 `StageUiState`；
+  工具画布直接编辑 `stage_core` 的片段音符（写时复制 + `UpdateClip` 命令 + 原子修订号同步），
+  试听经 `PreviewNoteOn/Off` 命令走轨道乐器且不受 ARM 限制。简谱与五线谱是同一音符列表的
+  两种代码绘制视图，行/音域按片段自适应。`build_stage_core.bat` 改用
+  `build\stage_core\.stage_compiler.txt` 记录编译器路径以检测编译器变化（CMake 缓存只保存
+  归一化后的 `cl`），避免每次构建误清空缓存导致全量重编。

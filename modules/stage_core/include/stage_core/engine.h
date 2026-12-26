@@ -199,6 +199,17 @@ public:
 	int clip_id_at(int track, int scene) const;
 	bool clip_info(int clip_id, ClipInfo *out) const;
 
+	// ---- Clip note editing (piano roll / score, main thread) ----
+	// Monotonic counter bumped whenever clip content changes; editors watch it
+	// to refresh when another window edits the same clip.
+	uint64_t clip_revision() const;
+	// Copies up to max_notes notes of a MIDI clip into out_notes and returns
+	// the total note count (or -1 if the clip does not exist / is not MIDI).
+	int clip_notes(int clip_id, MidiNote *out_notes, int max_notes) const;
+	// Replaces all notes of a MIDI clip with a new immutable snapshot and hands
+	// it to the audio thread (CoW; the previous snapshot stays alive).
+	bool replace_clip_notes(int clip_id, const MidiNote *notes, int count);
+
 	int track_count() const;
 	bool track_info(int track, TrackInfo *out) const;
 	int scene_count() const;
@@ -239,6 +250,10 @@ public:
 	// Pushes a short (2-3 byte) MIDI message into the live MIDI input path
 	// (same ring buffer the hardware MIDI callbacks feed). Main thread only.
 	void send_virtual_midi(const uint8_t *data, int size);
+	// Auditions a note on one track regardless of its arm state (piano roll,
+	// score and rack previews). Routes to the instrument plugin or built-in synth.
+	void preview_note_on(int track, int pitch, float velocity = 0.8f);
+	void preview_note_off(int track, int pitch);
 
 	// ---- Project file ----
 	bool save_project(const char *path);

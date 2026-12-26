@@ -5,6 +5,8 @@
 #include "scene/main/window.h"
 #include "scene/resources/font.h"
 #include "servers/display/display_server.h"
+#include "stage_ui.h"
+#include "stage_windows.h"
 
 #include <algorithm>
 #include <cmath>
@@ -69,14 +71,21 @@ float synth_param_from_norm(int p_param, float p_norm) {
 
 // Default constructor is required by ClassDB::register_class.
 StageCanvas::StageCanvas() :
-		engine(nullptr) {
+		engine(nullptr), ui(nullptr), windows(nullptr) {
 	set_process(true);
 	set_focus_mode(FOCUS_ALL);
 	set_mouse_filter(MOUSE_FILTER_STOP);
 }
 
 StageCanvas::StageCanvas(stage::Engine *p_engine) :
-		engine(p_engine) {
+		engine(p_engine), ui(nullptr), windows(nullptr) {
+	set_process(true);
+	set_focus_mode(FOCUS_ALL);
+	set_mouse_filter(MOUSE_FILTER_STOP);
+}
+
+StageCanvas::StageCanvas(stage::Engine *p_engine, StageUiState *p_ui, StageWindows *p_windows) :
+		engine(p_engine), ui(p_ui), windows(p_windows) {
 	set_process(true);
 	set_focus_mode(FOCUS_ALL);
 	set_mouse_filter(MOUSE_FILTER_STOP);
@@ -297,6 +306,11 @@ void StageCanvas::gui_input(const Ref<InputEvent> &p_event) {
 			}
 			return;
 		}
+		if (key->get_keycode() == Key::F12 && !key->is_echo()) {
+			stage_ui::save_viewport_shot(this, "main");
+			accept_event();
+			return;
+		}
 		// Computer keyboard as a live input source (Virtual MIDI slot):
 		// A W S E D F T G Y H U J K O L P play C4..D#5 on armed tracks.
 		const int note = _note_for_key(key->get_keycode());
@@ -418,6 +432,9 @@ void StageCanvas::_on_mouse_down(const Vector2 &p_pos, bool p_right) {
 			const int cid = engine->clip_id_at(a, b);
 			if (cid >= 0) {
 				engine->delete_clip(cid);
+				if (ui && ui->selected_clip == cid) {
+					ui->selected_clip = -1;
+				}
 			}
 		}
 		return;
@@ -518,7 +535,10 @@ void StageCanvas::_perform_action(int p_action, int p_a, int p_b) {
 		case A_LOAD: {
 			const String p = project_path();
 			if (engine->load_project(p.utf8().get_data())) {
-				selected_track = std::clamp(selected_track, 0, stage::kMaxTracks - 1);
+				if (ui) {
+					ui->selected_track = std::clamp(ui->selected_track, 0, stage::kMaxTracks - 1);
+					ui->selected_clip = -1;
+				}
 			}
 		} break;
 		case A_SCENE:
@@ -545,9 +565,15 @@ void StageCanvas::_perform_action(int p_action, int p_a, int p_b) {
 					engine->launch_clip(t, s);
 				}
 			}
+			if (ui && cid >= 0) {
+				ui->selected_track = t;
+				ui->selected_clip = cid;
+			}
 		} break;
 		case A_TRACK_SELECT:
-			selected_track = std::clamp(p_a, 0, stage::kMaxTracks - 1);
+			if (ui) {
+				ui->selected_track = std::clamp(p_a, 0, stage::kMaxTracks - 1);
+			}
 			break;
 		case A_TRACK_MUTE: {
 			stage::TrackInfo ti;
@@ -574,7 +600,7 @@ void StageCanvas::_perform_action(int p_action, int p_a, int p_b) {
 			}
 		} break;
 		case A_BROWSER_OPEN:
-			_open_browser(selected_track, -1);
+			_open_browser(sel_track(), -1);
 			break;
 		case A_INSERT_SLOT:
 			_open_browser(p_a, p_b);
@@ -591,9 +617,9 @@ void StageCanvas::_perform_action(int p_action, int p_a, int p_b) {
 		} break;
 		case A_INS_CLEAR:
 			if (p_a < 0) {
-				engine->assign_instrument(selected_track, -1);
+				engine->assign_instrument(sel_track(), -1);
 			} else {
-				engine->assign_insert(selected_track, p_a, -1);
+				engine->assign_insert(sel_track(), p_a, -1);
 			}
 			break;
 		case A_BROWSER_CLOSE:
@@ -624,6 +650,21 @@ void StageCanvas::_perform_action(int p_action, int p_a, int p_b) {
 		} break;
 		case A_MIDI_REFRESH:
 			engine->refresh_midi_inputs();
+			break;
+		case A_WIN_RACK:
+			if (windows) {
+				windows->toggle_rack();
+			}
+			break;
+		case A_WIN_PIANO:
+			if (windows) {
+				windows->toggle_piano_roll();
+			}
+			break;
+		case A_WIN_SCORE:
+			if (windows) {
+				windows->toggle_score();
+			}
 			break;
 		default:
 			break;
@@ -735,6 +776,23 @@ void StageCanvas::_draw_header(const Ref<Font> &p_font) {
 		_button(p_font, r_load, "LOAD", false, 12);
 		_add_hit(r_load, A_LOAD);
 	}
+
+	// Multi-window tools: virtual rack, piano roll, score (jianpu / staff).
+	const Rect2 r_score(r_save.position.x - 14.0f - 70.0f, 14.0f, 70.0f, 36.0f);
+	const Rect2 r_piano(r_score.position.x - 6.0f - 86.0f, 14.0f, 86.0f, 36.0f);
+	const Rect2 r_rack(r_piano.position.x - 6.0f - 64.0f, 14.0f, 64.0f, 36.0f);
+	if (r_rack.position.x > r_q.position.x + r_q.size.x + 70.0f) {
+		draw_string(p_font, Vector2(r_rack.position.x - 66.0f, 37.0f), "WINDOWS", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, kDim);
+		const bool rack_open = windows && windows->is_open(STAGE_TOOL_RACK);
+		const bool piano_open = windows && windows->is_open(STAGE_TOOL_PIANO);
+		const bool score_open = windows && windows->is_open(STAGE_TOOL_SCORE);
+		_button(p_font, r_rack, "RACK", rack_open, 11, kAccent);
+		_add_hit(r_rack, A_WIN_RACK);
+		_button(p_font, r_piano, "PIANO ROLL", piano_open, 11, kAccent);
+		_add_hit(r_piano, A_WIN_PIANO);
+		_button(p_font, r_score, "SCORE", score_open, 11, kAccent);
+		_add_hit(r_score, A_WIN_SCORE);
+	}
 }
 
 void StageCanvas::_draw_grid(const Ref<Font> &p_font) {
@@ -765,8 +823,8 @@ void StageCanvas::_draw_grid(const Ref<Font> &p_font) {
 		const Rect2 hr(grid_x + kSceneColW + t * col_w, grid_y, col_w, kGridHeaderH);
 		stage::TrackInfo ti;
 		engine->track_info(t, &ti);
-		draw_rect(hr, t == selected_track ? kPanel2 : kPanel);
-		if (t == selected_track) {
+		draw_rect(hr, t == sel_track() ? kPanel2 : kPanel);
+		if (t == sel_track()) {
 			draw_rect(Rect2(hr.position.x, hr.position.y, hr.size.x, 2.0f), _track_color(t));
 		}
 		draw_rect(hr, kPanelBorder, false, 1.0f);
@@ -864,7 +922,7 @@ void StageCanvas::_draw_device(const Ref<Font> &p_font) {
 	draw_rect(Rect2(dx, dy, kDeviceW, dh), kPanel);
 	draw_rect(Rect2(dx, dy, kDeviceW, dh), kPanelBorder, false, 1.0f);
 
-	const int t = std::clamp(selected_track, 0, stage::kMaxTracks - 1);
+	const int t = std::clamp(sel_track(), 0, stage::kMaxTracks - 1);
 	stage::TrackInfo ti;
 	engine->track_info(t, &ti);
 
@@ -1024,7 +1082,7 @@ void StageCanvas::_draw_mixer(const Ref<Font> &p_font) {
 		const float sx = kMargin + i * (strip_w + gap);
 		const Rect2 strip(sx, my + 8.0f, strip_w, kMixerH - 16.0f);
 		draw_rect(strip, is_master ? Color(0.088f, 0.1f, 0.135f) : Color(0.066f, 0.078f, 0.105f));
-		draw_rect(strip, (!is_master && i == selected_track) ? kAccent : kPanelBorder, false, (!is_master && i == selected_track) ? 1.5f : 1.0f);
+		draw_rect(strip, (!is_master && i == sel_track()) ? kAccent : kPanelBorder, false, (!is_master && i == sel_track()) ? 1.5f : 1.0f);
 
 		stage::TrackInfo ti;
 		if (!is_master) {

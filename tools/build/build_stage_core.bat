@@ -25,16 +25,21 @@ rem silently fall back to a Debug build. Wipe the build dir in that case.
 set "CL_PATH="
 for /f "delims=" %%i in ('where cl 2^>nul') do if not defined CL_PATH set "CL_PATH=%%i"
 set "CL_PATH=%CL_PATH:\=/%"
-rem Notes on the check below:
-rem  - findstr fails to open paths with non-ASCII characters under some code
-rem    pages, so compare from inside the build directory using the relative
-rem    file name CMakeCache.txt.
-rem  - %CL_PATH% contains "(x86)"; keep it on plain lines, outside any
-rem    parenthesised if-block, or cmd.exe closes the block at that ')'.
+rem The compiler path is remembered in build\stage_core\.stage_compiler.txt
+rem after each configure (CMakeCache only stores UNINITIALIZED=cl because the
+rem compiler is passed with -D). Compare from inside the build directory with
+rem relative ASCII names and keep %CL_PATH% on plain lines: it contains "(x86)"
+rem which cmd.exe would mis-parse inside parenthesised blocks.
+set "STAGE_CACHE_MATCH=-1"
 if not exist "%ROOT%\build\stage_core\CMakeCache.txt" goto :stage_core_configure
 pushd "%ROOT%\build\stage_core"
-findstr /i /c:"CMAKE_CXX_COMPILER:STRING=%CL_PATH%" CMakeCache.txt >nul
-set "STAGE_CACHE_MATCH=%errorlevel%"
+if not exist .stage_compiler.txt goto :stage_core_compiler_mismatch
+> .stage_compiler.cur echo %CL_PATH%
+fc /b .stage_compiler.cur .stage_compiler.txt >nul 2>nul
+if errorlevel 1 goto :stage_core_compiler_mismatch
+set "STAGE_CACHE_MATCH=0"
+:stage_core_compiler_mismatch
+if exist .stage_compiler.cur del .stage_compiler.cur >nul 2>nul
 popd
 if "%STAGE_CACHE_MATCH%"=="0" goto :stage_core_configure
 echo Compiler changed, cleaning build\stage_core ...
@@ -43,6 +48,9 @@ rmdir /s /q "%ROOT%\build\stage_core"
 :stage_core_configure
 cmake -S "%ROOT%\modules\stage_core" -B "%ROOT%\build\stage_core" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl
 if errorlevel 1 exit /b 1
+pushd "%ROOT%\build\stage_core"
+> .stage_compiler.txt echo %CL_PATH%
+popd
 
 cmake --build "%ROOT%\build\stage_core" --config Release --parallel
 if errorlevel 1 exit /b 1

@@ -1,4 +1,4 @@
-# 构建与运行（M0 / M1）
+# 构建与运行（M0 / M1 / M1.1）
 
 ## 环境
 
@@ -49,6 +49,18 @@ tools\build\build_stage.bat
 - 插件编辑器是原生 Win32 窗口（`StagePluginEditorWindow`），owner 为 Godot 主窗口，
   `Engine::poll_plugins()` 每帧在主线程泵插件的 `onMainThread` 回调。
 
+### M1.1 构建要点
+
+- **编译器变化检测**：`build_stage_core.bat` 把 `cl.exe` 的完整路径记录在
+  `build\stage_core\.stage_compiler.txt`，每次构建前与当前编译器路径比对，只在
+  变化时清空 CMake 缓存并全量重建。此前依赖 CMake 缓存比对会因为缓存里只保存
+  归一化后的 `cl` 而每次误判，导致每次都全量重编；现在编译器不变时是增量构建
+  （`ninja: no work to do`）。
+- **多窗口工具**：虚拟机架、钢琴卷帘、简谱/五线谱是独立原生窗口，由
+  `modules/stage/stage_windows.cpp` 代码创建；`app/project.godot` 中设置
+  `display/window/subwindows/embed_subwindows=false` 关闭 Godot 的子窗口嵌入。
+  新增源文件由 `modules/stage/SCsub` 自动收集，无需改构建脚本。
+
 ## 运行
 
 ```bat
@@ -64,7 +76,7 @@ bin\godot.windows.template_debug.x86_64.console.exe --path app
 启动日志里的 `ERROR: Could not load global script cache.` 是模板构建没有
 `.godot` 缓存导致的良性提示，不影响运行。
 
-## 操作（M1）
+## 操作（M1 / M1.1）
 
 | 按键 / 操作 | 作用 |
 |---|---|
@@ -89,6 +101,29 @@ bin\godot.windows.template_debug.x86_64.console.exe --path app
 xrun、回调计数、MIDI 输入数量与事件数，以及最近一条状态/错误消息。
 插件列表扫描完成、MIDI 输入刷新等结果都会写在这里。没有可用音频设备时自动退回
 静默时钟线程，状态栏显示 `SILENT FALLBACK CLOCK`。
+
+### 多窗口工具（M1.1）
+
+主窗口顶栏右侧的 `WINDOWS` 按钮组：
+
+| 按钮 | 打开的窗口 | 说明 |
+|---|---|---|
+| `RACK` | `Stage - Virtual Rack` | 虚拟机架：左侧轨道列表，右侧当前轨的设备链（内置合成器或插件乐器 + 4 个插入效果槽），`LOAD PLUGIN` / `+ LOAD FX` 打开按乐器/效果过滤的浏览器，`EDIT` / `BYP` / `X` 操作插件，拖动参数滑块与 ADSR 实时生效 |
+| `PIANO ROLL` | `Stage - Piano Roll` | 钢琴卷帘：展示并编辑主窗口选中 MIDI 片段的音符，可增删、拖动、改时长、试听 |
+| `SCORE` | `Stage - Score` | 乐谱编辑器：同一片段数据的简谱/五线谱两种视图，可切换、编辑 |
+
+- 三个工具窗口都是独立的原生系统窗口，可自由移动、缩放、多屏摆放；关闭窗口只是隐藏，
+  再点主窗口按钮即恢复（内容与选中状态保留）。按钮在对应窗口打开时高亮。
+- 在主窗口点击片段格会选中该轨道与片段（仅 MIDI 片段可编辑）；机架切换轨道、
+  卷帘/乐谱用 `<` `>` 切换片段时，所有窗口同步跟随、编辑实时互通。
+- 钢琴卷帘：左键空白网格添加音符并拖动，拖动音符移动、拖右边缘改时长，右键删除，
+  点击左侧钢琴键试听；音高显示范围按片段音域自动取 3 个八度窗口（默认 C3–C6）。
+- 乐谱：`JIANPU` / `STAFF` 切换简谱与五线谱，`#` 切换点击新建时的升号，`SNAP` 切换
+  吸附（1/16 → 1/8 → 1/4）。五线谱绘制高音谱号、临时升号、加线、符头、符干与小节线；
+  简谱按级数分行、带八度点、升号、减时线与延长线，行范围按音域自适应。
+- 工具窗口内快捷键：`Space` 播放/暂停，`Up/Down` 移调（半音），`Left/Right` 按吸附
+  平移，`Shift+Left/Right` 改时长，`Delete/Backspace` 删除选中音符，`Esc` 取消拖动。
+- 所有画布（主窗口与三个工具窗口）按 `F12` 可把当前视口截图保存到 `build/shot_<name>.png`。
 
 ## 当前裁剪（`tools/build/dev.py`）
 
@@ -118,4 +153,9 @@ xrun、回调计数、MIDI 输入数量与事件数，以及最近一条状态/�
 - 工程路径含中文等非 ASCII 字符时，`cl.exe /showIncludes` 的输出编码若不匹配会让
   Ninja 无法定位依赖文件并导致每次全量重编；`build_stage_core.bat` 在构建前执行
   `chcp 65001` 解决该问题。HarfBuzz 影子副本脚本只在内容变化时写文件，CMake
-  重新配置本身约 4–5 秒，正常情况下 `build_stage_core.bat` 增量构建约 20 秒。
+  重新配置本身约 4–6 秒，正常情况下 `build_stage_core.bat` 增量构建约 8–20 秒。
+- 关闭子窗口嵌入后，工具窗口的渲染/输入由各自的 Godot 窗口处理；`StageToolWindow`
+  在 `NOTIFICATION_WM_CLOSE_REQUEST` 中隐藏而非退出，因此 App 退出仍由主窗口关闭触发，
+  `StageTree::finalize()` 会先关闭工具窗口与画布，再关闭音频引擎。
+- 简谱/五线谱编辑的是 MIDI 片段音符，不是独立的记谱文档；当前只支持单声部、4/4 拍、
+  高音谱号五线谱与首调/固定 C 参照的 1–7 简谱级数，暂不处理移调、调号、连音与力度记号。

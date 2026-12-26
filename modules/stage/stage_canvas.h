@@ -4,10 +4,13 @@
 #include "scene/gui/control.h"
 
 #include "stage_core/engine.h"
+#include "ui_state.h"
 
 #include <vector>
 
-// M1 workspace canvas: draws the whole UI in code (transport header, session
+class StageWindows;
+
+// Main session canvas: draws the whole UI in code (transport header, session
 // grid, device panel, mixer, plugin browser overlay, footer). No scene files,
 // no editor-authored resources.
 class StageCanvas : public Control {
@@ -49,6 +52,9 @@ class StageCanvas : public Control {
 		A_SYNTH_DECAY,
 		A_SYNTH_SUSTAIN,
 		A_SYNTH_RELEASE,
+		A_WIN_RACK,
+		A_WIN_PIANO,
+		A_WIN_SCORE,
 	};
 
 	struct HitRegion {
@@ -59,10 +65,12 @@ class StageCanvas : public Control {
 	};
 
 	stage::Engine *engine = nullptr;
+	StageUiState *ui = nullptr;
+	StageWindows *windows = nullptr;
 	stage::Telemetry telemetry;
 	std::vector<HitRegion> hits;
 
-	int selected_track = 0;
+	int sel_track() const { return ui ? ui->selected_track : 0; }
 	bool browser_open = false;
 	int browser_track = 0;
 	int browser_slot = -1; // -1 = instrument browser, >= 0 = insert slot
@@ -108,5 +116,6 @@ protected:
 public:
 	StageCanvas();
 	explicit StageCanvas(stage::Engine *p_engine);
+	StageCanvas(stage::Engine *p_engine, StageUiState *p_ui, StageWindows *p_windows);
 	void gui_input(const Ref<InputEvent> &p_event) override;
 };
